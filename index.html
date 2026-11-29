@@ -452,7 +452,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       setTimeout(function(){ if(recSide===side) beginRec(side); }, talking ? 300 : 0);
     })();
   }
-  function beginRec(side){
+  function beginRec(side, tries){
+    tries = tries || 0;
     var r = new SR(), heard = '', done = false, started = false, silence = null;
     rec = r;
     r.lang = LANG[langOf(side)].code; r.interimResults = true; r.continuous = false;
@@ -492,10 +493,29 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       clearTimeout(silence);
       silence = setTimeout(commit, SIL*1000);
     };
+    // iOS：上一句朗讀完或上次錄音剛結束時，麥克風常還被占著 → audio-capture。
+    // 跟手動「再按一次」一樣，自動稍等重新抓取，最多 3 次
+    var relaunched = false, retrying = false;
+    function relaunch(){
+      if(relaunched) return; relaunched = true;
+      if(oldRec===r) oldRec = null;
+      setTimeout(function(){ if(recSide===side && rec===r) beginRec(side, tries+1); }, 400 + tries*300);
+    }
     r.onerror = function(e){
+      if(e.error==='audio-capture' && !heard && tries<3 && rec===r){
+        retrying = true; done = true; clearTimeout(silence); clearTimeout(liveTimer); clearTimeout(recTimer);
+        mics[side].className = 'btn mic wait'; inputs[side].placeholder = '麥克風準備中…';
+        oldRec = r; try{ r.abort(); }catch(err){}
+        setTimeout(relaunch, 800);          // onend 沒來也照樣重試
+        return;
+      }
       if(e.error!=='no-speech' && e.error!=='aborted') toast('語音輸入失敗：'+e.error);
     };
-    r.onend = function(){ if(oldRec===r) oldRec = null; commit(); };
+    r.onend = function(){
+      if(oldRec===r) oldRec = null;
+      if(retrying){ relaunch(); return; }
+      commit();
+    };
     // 2 秒內沒真的開始聽 → 視為沒啟動，重置讓下一次能按
     clearTimeout(recTimer);
     recTimer = setTimeout(function(){
