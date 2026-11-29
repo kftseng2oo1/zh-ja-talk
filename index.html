@@ -190,7 +190,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   <h4>字體大小</h4><div class="opts" id="opt-fs"></div>
   <h4>對方語言的禮貌程度（日／韓）</h4><div class="opts" id="opt-pol"></div>
   <h4>說完後停頓多久自動送出</h4><div class="opts" id="opt-sil"></div>
-  <h4>對話</h4><div class="opts"><button type="button" class="danger" id="clear">清除對話</button></div>
+  <h4>對話</h4><div class="opts"><button type="button" class="danger" id="clear">清除對話</button><button type="button" id="showlog">語音除錯紀錄</button></div>
+  <pre id="srlog" style="display:none;max-height:30vh;overflow:auto;font-size:12px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px;margin-top:8px;white-space:pre-wrap;user-select:text;-webkit-user-select:text"></pre>
   <button type="button" class="close" id="sheet-close">完成</button>
 </div>
 <div class="bigview" id="show">
@@ -452,8 +453,17 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       setTimeout(function(){ if(recSide===side) beginRec(side); }, talking ? 300 : 0);
     })();
   }
+  /* 語音除錯紀錄（⚙︎ 設定裡可看） */
+  var SRLOG = [];
+  try{ SRLOG = JSON.parse(localStorage.getItem('srlog')||'[]'); }catch(e){}
+  function slog(m){
+    var d = new Date(), t = ('0'+d.getMinutes()).slice(-2)+':'+('0'+d.getSeconds()).slice(-2)+'.'+String(d.getMilliseconds()).padStart(3,'0').slice(0,1);
+    SRLOG.push(t+' '+m); if(SRLOG.length>40) SRLOG = SRLOG.slice(-40);
+    try{ localStorage.setItem('srlog', JSON.stringify(SRLOG)); }catch(e){}
+  }
   function beginRec(side, tries){
     tries = tries || 0;
+    slog('start '+side+' #'+tries+(HAS_TTS && speechSynthesis.speaking ? ' (tts說話中)' : ''));
     var r = new SR(), heard = '', done = false, started = false, silence = null;
     rec = r;
     r.lang = LANG[langOf(side)].code; r.interimResults = true; r.continuous = false;
@@ -463,8 +473,11 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       done = true; clearTimeout(silence);
       if(rec===r) endUI();
       var t = heard.trim();
+      slog('commit「'+t.slice(0,12)+'」');
       if(t) send(side, t);
-      oldRec = r; try{ r.abort(); }catch(err){ oldRec = null; }
+      // 用 stop() 讓 iOS 正常收尾、釋放麥克風；0.6 秒還沒結束才 abort()
+      oldRec = r; try{ r.stop(); }catch(err){}
+      setTimeout(function(){ if(oldRec===r){ try{ r.abort(); }catch(err){} } }, 600);
     }
     r._commit = commit;
     var live = false, liveTimer = null;
@@ -475,17 +488,23 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       inputs[side].placeholder = side==='zh' ? '請說話…' : ({ja:'どうぞ、お話しください…',ko:'말씀하세요…',en:'Speak now…'})[them];
     }
     r.onstart = function(){
-      started = true; clearTimeout(recTimer);
-      // Safari 的 onstart 比實際收音（動態島橘點）早很多，不能當準；
-      // 以 onaudiostart／onsoundstart 為準，萬一都沒觸發才在 2.5 秒後保底亮紅
-      liveTimer = setTimeout(goLive, 2500);
+      slog('onstart'); started = true; clearTimeout(recTimer);
+      // iPhone 第二次錄音常「假啟動」：onstart 有來、但麥克風沒真的收音（動態島沒橘點），
+      // 要等它逾時結束後下一次才正常。所以 2.5 秒內沒有收音事件 → 自動關掉重開（最多 2 次）
+      liveTimer = setTimeout(function(){
+        if(live || rec!==r || done) return;
+        if(tries<2){ slog('假啟動→重開'); restart(); }
+        else { slog('保底亮紅'); goLive(); }
+      }, 2500);
     };
-    r.onaudiostart = goLive;
-    r.onsoundstart = goLive;
-    r.onspeechstart = goLive;
+    r.onaudiostart = function(){ slog('audiostart'); goLive(); };
+    r.onsoundstart = function(){ slog('soundstart'); goLive(); };
+    r.onspeechstart = function(){ slog('speechstart'); goLive(); };
     r.onresult = function(e){
+      if(done) return;
       var t = '';
       for(var i=0;i<e.results.length;i++) t += e.results[i][0].transcript;
+      if(!heard) slog('result');
       goLive();
       inputs[side].value = t; heard = t; autosize(inputs[side]);
       if(e.results[e.results.length-1].isFinal){ commit(); return; }
@@ -501,17 +520,19 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       if(oldRec===r) oldRec = null;
       setTimeout(function(){ if(recSide===side && rec===r) beginRec(side, tries+1); }, 400 + tries*300);
     }
+    function restart(){
+      retrying = true; done = true; clearTimeout(silence); clearTimeout(liveTimer); clearTimeout(recTimer);
+      mics[side].className = 'btn mic wait'; inputs[side].placeholder = '麥克風準備中…';
+      oldRec = r; try{ r.abort(); }catch(err){}
+      setTimeout(relaunch, 800);          // onend 沒來也照樣重試
+    }
     r.onerror = function(e){
-      if(e.error==='audio-capture' && !heard && tries<3 && rec===r){
-        retrying = true; done = true; clearTimeout(silence); clearTimeout(liveTimer); clearTimeout(recTimer);
-        mics[side].className = 'btn mic wait'; inputs[side].placeholder = '麥克風準備中…';
-        oldRec = r; try{ r.abort(); }catch(err){}
-        setTimeout(relaunch, 800);          // onend 沒來也照樣重試
-        return;
-      }
+      slog('error '+e.error);
+      if(e.error==='audio-capture' && !heard && tries<3 && rec===r){ restart(); return; }
       if(e.error!=='no-speech' && e.error!=='aborted') toast('語音輸入失敗：'+e.error);
     };
     r.onend = function(){
+      slog('onend');
       if(oldRec===r) oldRec = null;
       if(retrying){ relaunch(); return; }
       commit();
@@ -795,6 +816,10 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   function openSheet(){ stopRec(); renderSheet(); $('sheet').className='sheet open'; $('mask').className='mask open'; }
   function closeSheet(){ $('sheet').className='sheet'; $('mask').className='mask'; }
   $('setbtn').addEventListener('click', openSheet);
+  $('showlog').addEventListener('click', function(){
+    var el = $('srlog'); el.style.display = el.style.display==='none' ? 'block' : 'none';
+    el.textContent = SRLOG.length ? SRLOG.join('\n') : '（還沒有紀錄）';
+  });
   $('sheet-close').addEventListener('click', closeSheet);
   $('mask').addEventListener('click', closeSheet);
   var EMPTY_ZH = logs.zh.innerHTML;
