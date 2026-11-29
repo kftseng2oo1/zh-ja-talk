@@ -550,8 +550,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     var code = LANG[langOf(side)].code;
     slog('辨識中 '+Math.round(blob.size/1024)+'KB '+blob.type);
     var t0 = Date.now(), ctl = window.AbortController ? new AbortController() : null;
-    // 最多等 30 秒，避免一直轉圈圈
-    var tmo = setTimeout(function(){ if(ctl) ctl.abort(); }, 30000);
+    // 最多等 35 秒，避免一直轉圈圈
+    var tmo = setTimeout(function(){ if(ctl) ctl.abort(); }, 35000);
     blobToB64(blob).then(function(b64){
       return fetch(WORKER_URL+'/stt', { method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ audio:b64, mime:blob.type, lang:code }), signal: ctl ? ctl.signal : undefined });
@@ -559,13 +559,14 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       return r.json().catch(function(){ return {}; }).then(function(d){
         clearTimeout(tmo);
         slog('stt '+r.status+' '+((Date.now()-t0)/1000).toFixed(1)+'s'+(d.model ? ' '+d.model : ''));
-        if(r.status===404) throw new Error('arcar 還沒有 /stt（請部署 v33）');
+        if(d.tried && d.tried.length>1) slog('  試過：'+d.tried.join('；'));
+        if(r.status===404) throw new Error('arcar 還沒有 /stt（請部署 v34）');
         if(!r.ok || d.error) throw new Error(d.error || ('HTTP '+r.status));
         return d.text || '';
       });
     }, function(e){
       clearTimeout(tmo);
-      if(e && e.name==='AbortError') throw new Error('等候超過 30 秒，請再試一次');
+      if(e && e.name==='AbortError') throw new Error('等候超過 35 秒，請再試一次');
       throw e;
     }).then(function(text){
       slog('結果「'+text.slice(0,12)+'」');
