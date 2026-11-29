@@ -9,8 +9,8 @@
 <meta name="theme-color" content="#1c2a5a">
 <meta name="color-scheme" content="light">
 <title>對面說 — 中文 × 日語 / 韓語 / 英語 面對面翻譯</title>
-<link rel="manifest" href='data:application/manifest+json,{"name":"對面說","short_name":"對面說","start_url":".","display":"standalone","background_color":"#f7f4ec","theme_color":"#1c2a5a"}'>
-<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%231c2a5a'/%3E%3Ctext x='50' y='65' font-size='48' text-anchor='middle' fill='%23f7f4ec' font-family='sans-serif'%3E話%3C/text%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
 :root{
   --paper:#f7f4ec;      /* 和紙 */
@@ -165,7 +165,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
 (function(){
   'use strict';
   var WORKER_URL = 'https://arcar.kftseng2oo1.workers.dev';   // 你的中央代理 Worker
-  var MODEL = 'claude-sonnet-4-6';
+  var MODEL = 'claude-haiku-5-5';
   // claude.ai 預覽時直接打 Anthropic（平台代理）；部署到 GitHub Pages 時走 Worker
   var h = location.hostname;
   var ENDPOINT = (h.indexOf('claude.ai')>-1 || h.indexOf('anthropic.com')>-1 || h.indexOf('claudeusercontent.com')>-1)
@@ -202,7 +202,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     {c:'問候',zh:'不客氣',ja:'どういたしまして',jr:'どういたしまして',ko:'천만에요',kr:'cheonmaneyo',en:"You're welcome"},
     {c:'問候',zh:'再見',ja:'さようなら',jr:'さようなら',ko:'안녕히 가세요',kr:'annyeonghi gaseyo',en:"Goodbye"},
     {c:'問候',zh:'我是台灣人',ja:'私は台湾人です',jr:'わたしはたいわんじんです',ko:'저는 대만 사람입니다',kr:'jeoneun daeman saramimnida',en:"I'm from Taiwan"},
-    {c:'問候',zh:'我不會說日文／韓文',ja:'日本語が話せません',jr:'にほんごがはなせません',ko:'한국어를 못해요',kr:'hangugeoreul mothaeyo',en:"I don't speak English well"},
+    {c:'問候',zh:'我不太會說你們的語言',ja:'日本語が話せません',jr:'にほんごがはなせません',ko:'한국어를 못해요',kr:'hangugeoreul mothaeyo',en:"I don't speak English well"},
     {c:'問候',zh:'請說慢一點',ja:'ゆっくり話してください',jr:'ゆっくりはなしてください',ko:'천천히 말씀해 주세요',kr:'cheoncheonhi malsseumhae juseyo',en:"Please speak slowly"},
     {c:'問候',zh:'請再說一次',ja:'もう一度お願いします',jr:'もういちどおねがいします',ko:'다시 한 번 말씀해 주세요',kr:'dasi han beon malsseumhae juseyo',en:"Could you say that again?"},
     {c:'問候',zh:'請寫下來',ja:'書いてください',jr:'かいてください',ko:'써 주세요',kr:'sseo juseyo',en:"Could you write it down?"},
@@ -388,16 +388,18 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     if(rec){ stopRec(); return; }
     var lang = langOf(side);
     rec = new SR(); recSide = side;
+    var heard = '', done = false;
     rec.lang = LANG[lang].code; rec.interimResults = true; rec.continuous = false;
     mics[side].className = 'btn mic on';
     rec.onresult = function(e){
       var t = '';
       for(var i=0;i<e.results.length;i++) t += e.results[i][0].transcript;
-      inputs[side].value = t;
-      if(e.results[e.results.length-1].isFinal){ stopRec(); send(side, t); }
+      inputs[side].value = t; heard = t;
+      if(e.results[e.results.length-1].isFinal){ done = true; stopRec(); send(side, t); }
     };
     rec.onerror = function(e){ stopRec(); if(e.error!=='no-speech' && e.error!=='aborted') toast('語音輸入失敗：'+e.error); };
-    rec.onend = function(){ stopRec(); };
+    // iOS Safari 常常不給 isFinal 就結束，結束時把聽到的內容送出
+    rec.onend = function(){ stopRec(); if(!done && heard.trim()){ done = true; send(side, heard); } };
     try{ rec.start(); }catch(err){ stopRec(); toast('無法啟動麥克風'); }
   }
   function stopRec(){
@@ -632,6 +634,11 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   });
 
   applyLang();
+
+  /* ── 註冊 Service Worker（離線開啟 App） ── */
+  if('serviceWorker' in navigator && location.protocol==='https:'){
+    window.addEventListener('load', function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
+  }
 })();
 </script>
 </body>

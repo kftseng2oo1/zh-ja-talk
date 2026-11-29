@@ -12,7 +12,7 @@ iOS Safari 用「加入主畫面」安裝。
 - `icon-192.png`、`icon-512.png`
 
 ## 設定
-`index.html` 內 `WORKER_URL` 指向 `arcar.kftseng2oo1.workers.dev`（Anthropic messages 代理），`MODEL` 為 `claude-sonnet-4-6`。
+`index.html` 內 `WORKER_URL` 指向 `arcar.kftseng2oo1.workers.dev`（Anthropic messages 代理），`MODEL` 為 `claude-haiku-5-5`。
 
 ## 離線使用
 - Service Worker 會把 App 本體快取到手機；安裝到主畫面後，沒網路也開得起來。
