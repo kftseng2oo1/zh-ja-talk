@@ -458,9 +458,10 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   function releaseMic(){
     if(micStream){ micStream.getTracks().forEach(function(t){ t.stop(); }); micStream = null; slog('釋放麥克風'); }
   }
+  // 每次錄音都重新取得麥克風：iPhone 朗讀過後，留著的舊麥克風串流常變成「活著但沒聲音」（錄出 0 bytes）
   function getMic(){
     clearTimeout(releaseTimer);
-    if(micStream && micStream.getAudioTracks().some(function(t){ return t.readyState==='live'; })) return Promise.resolve(micStream);
+    releaseMic();
     return navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } })
       .then(function(st){ micStream = st; return st; });
   }
@@ -478,7 +479,12 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     if(!navigator.onLine){ toast('語音輸入需要網路，請打字或用片語本'); return; }
     if(HAS_TTS){ try{ speechSynthesis.cancel(); }catch(e){} }
     // AudioContext 要在點擊當下建立／喚醒（iOS 規定）
-    try{ if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)(); if(actx.state==='suspended') actx.resume(); }catch(e){ actx = null; }
+    try{
+      // 朗讀後 iOS 可能把 AudioContext 打成 interrupted／closed → 重建，否則音量偵測讀到的都是 0
+      if(actx && (actx.state==='closed' || actx.state==='interrupted')){ try{ actx.close(); }catch(e){} actx = null; }
+      if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
+      if(actx.state!=='running') actx.resume();
+    }catch(e){ actx = null; }
     var me = { side:side, state:'rec' }; cur = me; recSide = side;
     setMicUI(side, 'rec'); inputs[side].value = '';
     slog('錄音 '+side);
@@ -490,6 +496,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       me.mr = mr;
       mr.ondataavailable = function(e){ if(e.data && e.data.size) chunks.push(e.data); };
       mr.onstop = function(){ onRecorded(me, new Blob(chunks, {type: mr.mimeType || mime || 'audio/mp4'})); };
+      var tr = stream.getAudioTracks()[0];
+      slog('麥克風 '+(tr ? tr.readyState+(tr.muted?' muted':'') : '無音軌')+' / 音訊 '+(actx ? actx.state : '無'));
       mr.start(250);
       // 音量偵測：說完停頓 SIL 秒自動送出；6 秒都沒聲音就取消；最長 20 秒
       var an = null, buf = null, src = null;
@@ -523,14 +531,19 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       if(me.cleanup) me.cleanup();
       if(why==='沒聲音' || why==='取消'){ me.cancel = true; }
       setMicUI(side, me.cancel ? '' : 'wait');
-      try{ if(me.mr && me.mr.state!=='inactive') me.mr.stop(); else onRecorded(me, null); }catch(e){ onRecorded(me, null); }
+      // 先 requestData 把最後一段收進來，稍等再 stop，避免句尾被截掉
+      try{
+        if(me.mr && me.mr.state!=='inactive'){
+          try{ me.mr.requestData(); }catch(e){}
+          setTimeout(function(){ try{ if(me.mr.state!=='inactive') me.mr.stop(); }catch(e){ onRecorded(me, null); } }, 200);
+        } else onRecorded(me, null);
+      }catch(e){ onRecorded(me, null); }
     };
   }
   function finishRec(me){
     if(cur===me){ cur = null; recSide = null; }
     setMicUI(me.side, '');
-    clearTimeout(releaseTimer);
-    releaseTimer = setTimeout(releaseMic, 30000);   // 30 秒沒再用就關掉麥克風（動態島橘點消失）
+    releaseMic();   // 錄完立刻關麥克風（下次重新取得）
   }
   function blobToB64(blob){
     return new Promise(function(res, rej){
@@ -572,6 +585,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       slog('結果「'+text.slice(0,12)+'」');
       finishRec(me);
       if(!text){ toast(side==='zh' ? '聽不清楚，請再說一次' : ({ja:'聞き取れませんでした',ko:'잘 안 들렸어요',en:"Didn't catch that"})[them]); return; }
+      // 中日文字之間被插入的空白拿掉（韓文、英文的空白保留）
+      text = text.replace(/([\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])[ \u3000]+(?=[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])/g, '$1').trim();
       inputs[side].value = text; autosize(inputs[side]);
       send(side, text);
     }).catch(function(e){
