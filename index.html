@@ -382,30 +382,63 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
 
   /* ── 語音辨識 ── */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  var rec = null, recSide = null;
+  var rec = null, recSide = null, oldRec = null, recTimer = null;
+  // iOS 重點：
+  // 1. 上一次的辨識要 abort() 徹底關掉，等它 onend 之後才能開新的，否則第二次 start() 會被默默忽略
+  // 2. 朗讀還在講時開麥克風也會沒反應，所以先停朗讀、稍等再開
   function startRec(side){
     if(!SR){ toast('此瀏覽器不支援語音輸入，請打字'); return; }
-    if(rec){ stopRec(); return; }
-    var lang = langOf(side);
-    rec = new SR(); recSide = side;
-    var heard = '', done = false;
-    rec.lang = LANG[lang].code; rec.interimResults = true; rec.continuous = false;
+    if(rec || recSide){ stopRec(); return; }
+    recSide = side;
     mics[side].className = 'btn mic on';
-    rec.onresult = function(e){
+    if(HAS_TTS){ try{ speechSynthesis.cancel(); }catch(e){} }
+    var waited = 0;
+    (function go(){
+      if(recSide!==side) return;                       // 等待中被取消
+      if(oldRec && waited<1200){ waited += 100; return setTimeout(go, 100); }
+      oldRec = null;
+      setTimeout(function(){ if(recSide===side) beginRec(side); }, 250);
+    })();
+  }
+  function beginRec(side){
+    var r = new SR(), heard = '', done = false, started = false;
+    rec = r;
+    r.lang = LANG[langOf(side)].code; r.interimResults = true; r.continuous = false;
+    function finish(){
+      if(rec===r) endUI();
+      if(!done && heard.trim()){ done = true; send(side, heard); }
+    }
+    r.onstart = function(){ started = true; clearTimeout(recTimer); };
+    r.onresult = function(e){
       var t = '';
       for(var i=0;i<e.results.length;i++) t += e.results[i][0].transcript;
       inputs[side].value = t; heard = t;
-      if(e.results[e.results.length-1].isFinal){ done = true; stopRec(); send(side, t); }
+      if(e.results[e.results.length-1].isFinal){
+        done = true; endUI(); send(side, t);
+        oldRec = r; try{ r.abort(); }catch(err){ oldRec = null; }
+      }
     };
-    rec.onerror = function(e){ stopRec(); if(e.error!=='no-speech' && e.error!=='aborted') toast('語音輸入失敗：'+e.error); };
-    // iOS Safari 常常不給 isFinal 就結束，結束時把聽到的內容送出
-    rec.onend = function(){ stopRec(); if(!done && heard.trim()){ done = true; send(side, heard); } };
-    try{ rec.start(); }catch(err){ stopRec(); toast('無法啟動麥克風'); }
+    r.onerror = function(e){
+      if(e.error!=='no-speech' && e.error!=='aborted') toast('語音輸入失敗：'+e.error);
+    };
+    r.onend = function(){ if(oldRec===r) oldRec = null; finish(); };
+    // 2 秒內沒真的開始聽 → 視為沒啟動，重置讓下一次能按
+    clearTimeout(recTimer);
+    recTimer = setTimeout(function(){
+      if(!started && rec===r){ oldRec = r; try{ r.abort(); }catch(err){ oldRec = null; } endUI(); toast('麥克風沒啟動，請再按一次'); }
+    }, 2000);
+    try{ r.start(); }catch(err){ endUI(); toast('無法啟動麥克風'); }
   }
-  function stopRec(){
-    if(rec){ try{ rec.onend=null; rec.stop(); }catch(e){} }
+  function endUI(){
+    clearTimeout(recTimer);
     if(recSide) mics[recSide].className = 'btn mic';
     rec = null; recSide = null;
+  }
+  function stopRec(){
+    var r = rec;
+    endUI();
+    // 手動停止：用 stop() 讓已聽到的內容在 onend 送出
+    if(r){ oldRec = r; try{ r.stop(); }catch(e){ oldRec = null; } }
   }
   if(!SR){ mics.zh.className = 'btn mic off'; mics.them.className = 'btn mic off'; }
 
