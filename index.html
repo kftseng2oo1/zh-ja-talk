@@ -401,44 +401,50 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     })();
   }
   function beginRec(side){
-    var r = new SR(), heard = '', done = false, started = false;
+    var r = new SR(), heard = '', done = false, started = false, silence = null;
     rec = r;
     r.lang = LANG[langOf(side)].code; r.interimResults = true; r.continuous = false;
-    function finish(){
+    // 收尾：送出聽到的內容並關掉麥克風（只做一次）
+    function commit(){
+      if(done) return;
+      done = true; clearTimeout(silence);
       if(rec===r) endUI();
-      if(!done && heard.trim()){ done = true; send(side, heard); }
+      var t = heard.trim();
+      if(t) send(side, t);
+      oldRec = r; try{ r.abort(); }catch(err){ oldRec = null; }
     }
+    r._commit = commit;
     r.onstart = function(){ started = true; clearTimeout(recTimer); };
     r.onresult = function(e){
       var t = '';
       for(var i=0;i<e.results.length;i++) t += e.results[i][0].transcript;
-      inputs[side].value = t; heard = t;
-      if(e.results[e.results.length-1].isFinal){
-        done = true; endUI(); send(side, t);
-        oldRec = r; try{ r.abort(); }catch(err){ oldRec = null; }
-      }
+      inputs[side].value = t; heard = t; autosize(inputs[side]);
+      if(e.results[e.results.length-1].isFinal){ commit(); return; }
+      // iOS 常常一直不給 isFinal、也不結束：停頓 1.2 秒就當作說完
+      clearTimeout(silence);
+      silence = setTimeout(commit, 1200);
     };
     r.onerror = function(e){
       if(e.error!=='no-speech' && e.error!=='aborted') toast('語音輸入失敗：'+e.error);
     };
-    r.onend = function(){ if(oldRec===r) oldRec = null; finish(); };
+    r.onend = function(){ if(oldRec===r) oldRec = null; commit(); };
     // 2 秒內沒真的開始聽 → 視為沒啟動，重置讓下一次能按
     clearTimeout(recTimer);
     recTimer = setTimeout(function(){
-      if(!started && rec===r){ oldRec = r; try{ r.abort(); }catch(err){ oldRec = null; } endUI(); toast('麥克風沒啟動，請再按一次'); }
+      if(!started && rec===r){ done = true; oldRec = r; try{ r.abort(); }catch(err){ oldRec = null; } endUI(); toast('麥克風沒啟動，請再按一次'); }
     }, 2000);
-    try{ r.start(); }catch(err){ endUI(); toast('無法啟動麥克風'); }
+    try{ r.start(); }catch(err){ done = true; endUI(); toast('無法啟動麥克風'); }
   }
   function endUI(){
     clearTimeout(recTimer);
     if(recSide) mics[recSide].className = 'btn mic';
     rec = null; recSide = null;
   }
+  // 手動停止（再按一次麥克風）：已聽到的內容立刻送出
   function stopRec(){
     var r = rec;
     endUI();
-    // 手動停止：用 stop() 讓已聽到的內容在 onend 送出
-    if(r){ oldRec = r; try{ r.stop(); }catch(e){ oldRec = null; } }
+    if(r && r._commit) r._commit();
   }
   if(!SR){ mics.zh.className = 'btn mic off'; mics.them.className = 'btn mic off'; }
 
