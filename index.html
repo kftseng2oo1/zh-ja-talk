@@ -812,8 +812,9 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   /* ── 開站時測 Worker 連線 ── */
   function ping(){
     if(ENDPOINT!==WORKER_URL){ $('dot').className='dot ok'; return; }
-    fetch(WORKER_URL+'/health', {method:'GET', cache:'no-store'}).then(function(r){
-      // 有回應就代表連得到（arcar 沒有 /health 會回 404，屬正常）
+    fetch(WORKER_URL+'/', {method:'GET', cache:'no-store'}).then(function(r){
+      // arcar 根路徑 GET 回 {status:'ok'}；有回應就代表連得到（403 = 來源網站不在白名單）
+      if(r.status===403){ $('dot').className='dot bad'; toast('Worker 拒絕此網站來源（v29 白名單）'); return; }
       $('dot').className = r.status<500 ? 'dot ok' : 'dot bad';
       if(r.status>=500) toast('Worker 回應 HTTP '+r.status);
     }).catch(function(){
