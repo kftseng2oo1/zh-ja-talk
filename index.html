@@ -435,13 +435,11 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     document.addEventListener('click', unlockIfNotMic);
   }
 
-  /* ── 語音辨識 ── */
-  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  // 除錯紀錄證實的 iOS 規則：
-  // 1. start() 必須在按鈕點擊「當下」同步呼叫；用 setTimeout 延後或自動重開的，onstart/onaudiostart 照樣會來，但麥克風其實沒收音（假啟動）
-  // 2. 共用同一個辨識物件，不每次 new 一個
-  // 3. iOS 不會發 soundstart，所以只能用「幾秒內有沒有辨識出字」判斷
-  var recog = null, sess = null, recSide = null;
+  /* ── 語音輸入：自己錄音 → arcar /stt（Gemini）轉文字 ──
+     iPhone 主畫面 App 裡的內建語音辨識（webkitSpeechRecognition）會「假啟動」：回報開始收音但一個字都收不到，
+     除錯紀錄證實無法靠程式修好，所以改成 MediaRecorder 錄音、送到 Worker 辨識。 */
+  var CAN_REC = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  var SR = CAN_REC;   // 相容舊程式的判斷
   /* 語音除錯紀錄（⚙︎ 設定裡可看） */
   var SRLOG = [];
   try{ SRLOG = JSON.parse(localStorage.getItem('srlog')||'[]'); }catch(e){}
@@ -450,86 +448,131 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     SRLOG.push(t+' '+m); if(SRLOG.length>40) SRLOG = SRLOG.slice(-40);
     try{ localStorage.setItem('srlog', JSON.stringify(SRLOG)); }catch(e){}
   }
-  var running = false;   // 辨識物件是否還在跑（onstart 到 onend 之間）
-  function getRecog(){
-    if(recog) return recog;
-    recog = new SR();
-    recog.interimResults = true; recog.continuous = false;
-    recog.onstart = function(){ running = true; slog('onstart'); };
-    recog.onaudiostart = function(){ slog('audiostart'); };
-    recog.onsoundstart = function(){ slog('soundstart'); };
-    recog.onresult = function(e){ if(sess) sess.onresult(e); };
-    recog.onerror = function(e){ slog('error '+e.error); if(sess) sess.onerror(e); };
-    recog.onend = function(){ running = false; slog('onend'); var s2 = sess; sess = null; if(s2) s2.commit(); };
-    return recog;
+  var micStream = null, releaseTimer = null, actx = null;
+  var cur = null, recSide = null;      // 目前錄音中的 session
+  function pickMime(){
+    var c = ['audio/mp4','audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'];
+    for(var i=0;i<c.length;i++){ try{ if(MediaRecorder.isTypeSupported(c[i])) return c[i]; }catch(e){} }
+    return '';
+  }
+  function releaseMic(){
+    if(micStream){ micStream.getTracks().forEach(function(t){ t.stop(); }); micStream = null; slog('釋放麥克風'); }
+  }
+  function getMic(){
+    clearTimeout(releaseTimer);
+    if(micStream && micStream.getAudioTracks().some(function(t){ return t.readyState==='live'; })) return Promise.resolve(micStream);
+    return navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } })
+      .then(function(st){ micStream = st; return st; });
   }
   function placeholderOf(side){ return side==='zh' ? '說中文…' : LANG[them].placeholder; }
+  function setMicUI(side, state){
+    var m = mics[side];
+    m.style.transform = '';
+    if(state==='rec'){ m.className = 'btn mic on'; inputs[side].placeholder = side==='zh' ? '請說話…（說完停一下）' : ({ja:'どうぞ、お話しください…',ko:'말씀하세요…',en:'Speak now…'})[them]; }
+    else if(state==='wait'){ m.className = 'btn mic wait'; inputs[side].placeholder = side==='zh' ? '辨識中…' : ({ja:'認識中…',ko:'인식 중…',en:'Recognizing…'})[them]; }
+    else { m.className = 'btn mic'; inputs[side].placeholder = placeholderOf(side); }
+  }
   function startRec(side){
-    if(!SR){ toast('此瀏覽器不支援語音輸入，請打字'); return; }
-    if(recSide){ stopRec(); return; }          // 錄音中再按一次 → 停止並送出
+    if(!CAN_REC){ toast('此瀏覽器不支援錄音，請打字'); return; }
+    if(cur){ if(cur.side===side && cur.state==='rec') cur.stop('手動'); return; }   // 錄音中再按 → 停止並送出
+    if(!navigator.onLine){ toast('語音輸入需要網路，請打字或用片語本'); return; }
     if(HAS_TTS){ try{ speechSynthesis.cancel(); }catch(e){} }
-    var r = getRecog();
-    if(running){                               // 上一次還沒完全結束：先關掉，請使用者再按一次（必須是點擊當下才算數）
-      slog('上次未結束→abort'); try{ r.abort(); }catch(e){}
-      toast('麥克風剛釋放，請再按一次'); return;
-    }
-    var heard = '', done = false, silence = null, deadTimer = null;
-    var me = {};
-    function finish(){
-      clearTimeout(silence); clearTimeout(deadTimer);
-      if(recSide===side){ mics[side].className = 'btn mic'; inputs[side].placeholder = placeholderOf(side); recSide = null; }
-    }
-    me.commit = function(){
-      if(done) return; done = true; finish();
-      var t = heard.trim();
-      slog('commit「'+t.slice(0,12)+'」');
-      if(t) send(side, t);
-      if(sess===me){ sess = null; try{ r.stop(); }catch(e){} }
+    // AudioContext 要在點擊當下建立／喚醒（iOS 規定）
+    try{ if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)(); if(actx.state==='suspended') actx.resume(); }catch(e){ actx = null; }
+    var me = { side:side, state:'rec' }; cur = me; recSide = side;
+    setMicUI(side, 'rec'); inputs[side].value = '';
+    slog('錄音 '+side);
+    getMic().then(function(stream){
+      if(cur!==me) return;
+      var mime = pickMime(), chunks = [], mr;
+      try{ mr = mime ? new MediaRecorder(stream, {mimeType:mime}) : new MediaRecorder(stream); }
+      catch(e){ mr = new MediaRecorder(stream); }
+      me.mr = mr;
+      mr.ondataavailable = function(e){ if(e.data && e.data.size) chunks.push(e.data); };
+      mr.onstop = function(){ onRecorded(me, new Blob(chunks, {type: mr.mimeType || mime || 'audio/mp4'})); };
+      mr.start(250);
+      // 音量偵測：說完停頓 SIL 秒自動送出；6 秒都沒聲音就取消；最長 20 秒
+      var an = null, buf = null, src = null;
+      try{ if(actx){ src = actx.createMediaStreamSource(stream); an = actx.createAnalyser(); an.fftSize = 1024; src.connect(an); buf = new Float32Array(an.fftSize); } }catch(e){ an = null; }
+      var t0 = Date.now(), floor = 0, nFloor = 0, voiced = false, lastVoice = 0;
+      me.timer = setInterval(function(){
+        var now = Date.now(), el = now - t0;
+        if(an){
+          an.getFloatTimeDomainData(buf);
+          var sum = 0; for(var i=0;i<buf.length;i++) sum += buf[i]*buf[i];
+          var rms = Math.sqrt(sum/buf.length);
+          if(el < 400){ floor = (floor*nFloor + rms)/(nFloor+1); nFloor++; }
+          var th = Math.max(0.015, floor*3);
+          if(rms > th){ if(!voiced) slog('聽到聲音'); voiced = true; lastVoice = now; }
+          mics[side].style.transform = 'scale('+(1 + Math.min(rms/th, 3)*0.08)+')';
+          if(voiced && now - lastVoice > SIL*1000){ me.stop('停頓'); return; }
+          if(!voiced && el > 6000){ me.stop('沒聲音'); return; }
+        }
+        if(el > 20000) me.stop('20秒上限');
+      }, 100);
+      me.cleanup = function(){ clearInterval(me.timer); try{ if(src) src.disconnect(); }catch(e){} };
+      me.voiced = function(){ return voiced || !an; };
+    }).catch(function(e){
+      slog('麥克風失敗 '+(e.name||e));
+      if(cur===me){ cur = null; recSide = null; setMicUI(side, ''); }
+      toast(e && e.name==='NotAllowedError' ? '請允許麥克風權限（設定 → Safari → 麥克風）' : '無法開啟麥克風');
+    });
+    me.stop = function(why){
+      if(me.state!=='rec') return;
+      me.state = 'wait'; slog('停止（'+why+'）');
+      if(me.cleanup) me.cleanup();
+      if(why==='沒聲音' || why==='取消'){ me.cancel = true; }
+      setMicUI(side, me.cancel ? '' : 'wait');
+      try{ if(me.mr && me.mr.state!=='inactive') me.mr.stop(); else onRecorded(me, null); }catch(e){ onRecorded(me, null); }
     };
-    me.onresult = function(e){
-      if(done) return;
-      var t = '';
-      for(var i=0;i<e.results.length;i++) t += e.results[i][0].transcript;
-      if(!heard) slog('result');
-      inputs[side].value = t; heard = t; autosize(inputs[side]);
-      clearTimeout(deadTimer);
-      if(e.results[e.results.length-1].isFinal){ me.commit(); return; }
-      // iOS 常常一直不給 isFinal：停頓一下就當作說完
-      clearTimeout(silence); silence = setTimeout(me.commit, SIL*1000);
-    };
-    me.onerror = function(e){
-      if(done) return;
-      if(e.error==='audio-capture') toast('麥克風沒收到聲音，請再按一次');
-      else if(e.error==='not-allowed') toast('請允許麥克風權限');
-      else if(e.error!=='no-speech' && e.error!=='aborted') toast('語音輸入失敗：'+e.error);
-    };
-    sess = me; recSide = side;
-    r.lang = LANG[langOf(side)].code;
-    inputs[side].value = '';
-    mics[side].className = 'btn mic on';
-    inputs[side].placeholder = side==='zh' ? '請說話…' : ({ja:'どうぞ、お話しください…',ko:'말씀하세요…',en:'Speak now…'})[them];
-    slog('start '+side);
-    try{ r.start(); }
-    catch(err){
-      slog('start失敗 '+err.name);
-      sess = null; done = true; finish();
-      try{ r.abort(); }catch(e){}
-      toast('麥克風還沒準備好，請再按一次'); return;
-    }
-    // 6 秒都沒辨識出任何字 → 多半是假啟動，結束並請使用者再按（自動重開在 iPhone 無效）
-    deadTimer = setTimeout(function(){
-      if(done || heard) return;
-      slog('6秒沒字→結束');
-      toast('沒聽到聲音，請再按一次麥克風');
-      me.commit();
-    }, 6000);
   }
-  // 手動停止（再按一次麥克風／切換語言／開設定）：已聽到的內容立刻送出
-  function stopRec(){
-    if(sess) sess.commit();
-    else if(recSide){ mics[recSide].className = 'btn mic'; inputs[recSide].placeholder = placeholderOf(recSide); recSide = null; }
+  function finishRec(me){
+    if(cur===me){ cur = null; recSide = null; }
+    setMicUI(me.side, '');
+    clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(releaseMic, 30000);   // 30 秒沒再用就關掉麥克風（動態島橘點消失）
   }
-  if(!SR){ mics.zh.className = 'btn mic off'; mics.them.className = 'btn mic off'; }
+  function blobToB64(blob){
+    return new Promise(function(res, rej){
+      var fr = new FileReader();
+      fr.onload = function(){ var s2 = String(fr.result); res(s2.slice(s2.indexOf(',')+1)); };
+      fr.onerror = rej; fr.readAsDataURL(blob);
+    });
+  }
+  function onRecorded(me, blob){
+    if(me.done) return; me.done = true;
+    var side = me.side;
+    if(me.cancel || !blob || blob.size < 1200 || (me.voiced && !me.voiced())){
+      slog('不送出'+(blob ? '（'+blob.size+'B）' : ''));
+      if(me.cancel) toast(side==='zh' ? '沒聽到聲音，請再按一次' : ({ja:'聞き取れませんでした。もう一度押してください',ko:'잘 안 들렸어요. 다시 눌러 주세요',en:"Didn't catch that. Tap again"})[them]);
+      finishRec(me); return;
+    }
+    var code = LANG[langOf(side)].code;
+    slog('辨識中 '+Math.round(blob.size/1024)+'KB '+blob.type);
+    blobToB64(blob).then(function(b64){
+      return fetch(WORKER_URL+'/stt', { method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ audio:b64, mime:blob.type, lang:code }) });
+    }).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(d){
+        if(r.status===404) throw new Error('arcar 還沒有 /stt（請部署 v31）');
+        if(!r.ok || d.error) throw new Error(d.error || ('HTTP '+r.status));
+        return d.text || '';
+      });
+    }).then(function(text){
+      slog('結果「'+text.slice(0,12)+'」');
+      finishRec(me);
+      if(!text){ toast(side==='zh' ? '聽不清楚，請再說一次' : ({ja:'聞き取れませんでした',ko:'잘 안 들렸어요',en:"Didn't catch that"})[them]); return; }
+      inputs[side].value = text; autosize(inputs[side]);
+      send(side, text);
+    }).catch(function(e){
+      slog('辨識失敗 '+e.message);
+      finishRec(me);
+      toast('語音辨識失敗：'+e.message);
+    });
+  }
+  // 手動停止（切換語言／開設定）：錄到的內容照樣送出
+  function stopRec(){ if(cur && cur.state==='rec') cur.stop('手動'); }
+  if(!CAN_REC){ mics.zh.className = 'btn mic off'; mics.them.className = 'btn mic off'; }
 
   /* ── 對話氣泡 ── */
   function clearEmpty(side){
