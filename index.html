@@ -471,26 +471,39 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       '只回傳 JSON（不要用 ```），格式：{"t":"翻譯結果","r":"讀音"}\n'+
       '「r」的規則：'+readingRule+'。\n\n'+
       '原文：'+text;
-    return fetch(ENDPOINT, {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ model:MODEL, max_tokens:400, messages:[{role:'user', content:prompt}] })
-    }).then(function(r){
-      return r.text().then(function(t){
-        var d; try{ d = JSON.parse(t); }catch(e){ throw new Error('HTTP '+r.status+'：'+t.slice(0,80)); }
-        if(!r.ok && !d.error) throw new Error('HTTP '+r.status);
-        return d;
+    function attempt(n){
+      return fetch(ENDPOINT, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ model:MODEL, max_tokens:400, messages:[{role:'user', content:prompt}] })
+      }).then(function(r){
+        return r.text().then(function(t){
+          var d; try{ d = JSON.parse(t); }catch(e){ throw new Error('HTTP '+r.status+(t ? '：'+t.slice(0,80) : '（空回應）')); }
+          if(!r.ok && !d.error) throw new Error('HTTP '+r.status);
+          return d;
+        });
+      }).then(function(data){
+        if(data.error) throw new Error(typeof data.error==='string' ? data.error : (data.error.message || JSON.stringify(data.error)));
+        var txt = '';
+        (data.content||[]).forEach(function(c){ if(c.type==='text') txt += c.text; });
+        txt = txt.replace(/```json|```/g,'').trim();
+        if(!txt) throw new Error('empty');
+        var m = txt.match(/\{[\s\S]*\}/), obj = null;
+        try{ obj = JSON.parse(m ? m[0] : txt); }catch(e){ obj = null; }
+        // 模型沒照 JSON 格式回時，直接把文字當翻譯
+        if(!obj || !obj.t) obj = { t: txt.replace(/^\{?\s*"?t"?\s*:\s*"?/,'').replace(/"?\s*,?\s*("r"[\s\S]*)?\}?$/,'').trim(), r:'' };
+        if(!obj.t) throw new Error('empty');
+        cacheSet(from,to,text,obj);
+        return obj;
+      }).catch(function(err){
+        var msg = err.message||'';
+        var net = (msg==='Failed to fetch' || msg==='Load failed');
+        // 空回應／格式錯誤／5xx：自動重試一次
+        if(n<1 && !net && (msg==='empty' || /^HTTP (5\d\d|429)/.test(msg) || /空回應/.test(msg))) return attempt(n+1);
+        if(msg==='empty') throw new Error('伺服器回傳空白，請再按一次');
+        throw err;
       });
-    }).then(function(data){
-      if(data.error) throw new Error(typeof data.error==='string' ? data.error : (data.error.message || JSON.stringify(data.error)));
-      var txt = '';
-      (data.content||[]).forEach(function(c){ if(c.type==='text') txt += c.text; });
-      txt = txt.replace(/```json|```/g,'').trim();
-      var m = txt.match(/\{[\s\S]*\}/);
-      var obj = JSON.parse(m ? m[0] : txt);
-      if(!obj.t) throw new Error('empty');
-      cacheSet(from,to,text,obj);
-      return obj;
-    }).catch(function(err){
+    }
+    return attempt(0).catch(function(err){
       // 網路失敗 → 再試片語本
       var msg = err.message||'';
       if(msg==='Failed to fetch' || msg==='Load failed'){
@@ -616,8 +629,9 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   function ping(){
     if(ENDPOINT!==WORKER_URL){ $('dot').className='dot ok'; return; }
     fetch(WORKER_URL+'/health', {method:'GET', cache:'no-store'}).then(function(r){
-      $('dot').className = r.ok ? 'dot ok' : 'dot bad';
-      if(!r.ok) toast('Worker 回應 HTTP '+r.status);
+      // 有回應就代表連得到（arcar 沒有 /health 會回 404，屬正常）
+      $('dot').className = r.status<500 ? 'dot ok' : 'dot bad';
+      if(r.status>=500) toast('Worker 回應 HTTP '+r.status);
     }).catch(function(){
       $('dot').className = 'dot bad';
       toast(navigator.onLine===false ? '沒有網路：可用 📖 離線片語本' : '連不到 Worker：可用 📖 離線片語本');
