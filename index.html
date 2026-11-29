@@ -189,6 +189,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
 <div class="sheet" id="sheet">
   <h4>字體大小</h4><div class="opts" id="opt-fs"></div>
   <h4>對方語言的禮貌程度（日／韓）</h4><div class="opts" id="opt-pol"></div>
+  <h4>翻譯後自動朗讀</h4><div class="opts" id="opt-auto"></div>
   <h4>說完後停頓多久自動送出</h4><div class="opts" id="opt-sil"></div>
   <h4>對話</h4><div class="opts"><button type="button" class="danger" id="clear">清除對話</button><button type="button" id="showlog">語音除錯紀錄</button></div>
   <pre id="srlog" style="display:none;max-height:30vh;overflow:auto;font-size:12px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px;margin-top:8px;white-space:pre-wrap;user-select:text;-webkit-user-select:text"></pre>
@@ -327,7 +328,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
 
   var $ = function(id){ return document.getElementById(id); };
   /* ── 設定（存手機） ── */
-  var POL = 'polite', SIL = 1.2;
+  var POL = 'polite', SIL = 1.2, AUTO = true;
+  try{ if(localStorage.getItem('auto')==='0') AUTO = false; }catch(e){}
   try{ if(localStorage.getItem('pol')==='casual') POL = 'casual'; var sv = parseFloat(localStorage.getItem('sil')); if(sv>=0.8 && sv<=4) SIL = sv; }catch(e){}
   var HISTORY = [];   // 最近幾句，給翻譯當上下文
   var SIDE = { zh:'zh', them:'them' };
@@ -417,6 +419,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       var u = new SpeechSynthesisUtterance(text);
       u.lang = LANG[lang].code; u.rate = rate || 0.95;
       var v = pickVoice(lang); if(v) u.voice = v;
+      u.onstart = function(){ slog('朗讀開始'); };
+      u.onend = function(){ slog('朗讀結束'); };
       try{ speechSynthesis.resume(); }catch(e){}
       speechSynthesis.speak(u);
     }, 120);
@@ -470,7 +474,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     // 收尾：送出聽到的內容並關掉麥克風（只做一次）
     function commit(){
       if(done) return;
-      done = true; clearTimeout(silence);
+      done = true; clearTimeout(silence); clearTimeout(deadTimer);
       if(rec===r) endUI();
       var t = heard.trim();
       slog('commit「'+t.slice(0,12)+'」');
@@ -487,24 +491,25 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       mics[side].className = 'btn mic on';
       inputs[side].placeholder = side==='zh' ? '請說話…' : ({ja:'どうぞ、お話しください…',ko:'말씀하세요…',en:'Speak now…'})[them];
     }
+    var gotSound = false, deadTimer = null;
     r.onstart = function(){
       slog('onstart'); started = true; clearTimeout(recTimer);
-      // iPhone 第二次錄音常「假啟動」：onstart 有來、但麥克風沒真的收音（動態島沒橘點），
-      // 要等它逾時結束後下一次才正常。所以 2.5 秒內沒有收音事件 → 自動關掉重開（最多 2 次）
-      liveTimer = setTimeout(function(){
-        if(live || rec!==r || done) return;
-        if(tries<2){ slog('假啟動→重開'); restart(); }
-        else { slog('保底亮紅'); goLive(); }
-      }, 2500);
+      // 除錯紀錄證實：iPhone 的 onstart、onaudiostart 每次都會立刻觸發（連收不到音的「假啟動」也是），
+      // 所以只能看「有沒有聽到聲音／辨識出字」。開始後 4 秒都沒有 → 當作假啟動，自動關掉重開（最多 2 次）
+      goLive();
+      deadTimer = setTimeout(function(){
+        if(gotSound || heard || rec!==r || done) return;
+        if(tries<2){ slog('4秒沒聲音→重開'); toast('重新連接麥克風…'); restart(); }
+      }, 4000);
     };
-    r.onaudiostart = function(){ slog('audiostart'); goLive(); };
-    r.onsoundstart = function(){ slog('soundstart'); goLive(); };
-    r.onspeechstart = function(){ slog('speechstart'); goLive(); };
+    r.onaudiostart = function(){ slog('audiostart'); };
+    r.onsoundstart = function(){ slog('soundstart'); gotSound = true; };
+    r.onspeechstart = function(){ slog('speechstart'); gotSound = true; };
     r.onresult = function(e){
       if(done) return;
       var t = '';
       for(var i=0;i<e.results.length;i++) t += e.results[i][0].transcript;
-      if(!heard) slog('result');
+      if(!heard) slog('result'); gotSound = true;
       goLive();
       inputs[side].value = t; heard = t; autosize(inputs[side]);
       if(e.results[e.results.length-1].isFinal){ commit(); return; }
@@ -521,7 +526,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       setTimeout(function(){ if(recSide===side && rec===r) beginRec(side, tries+1); }, 400 + tries*300);
     }
     function restart(){
-      retrying = true; done = true; clearTimeout(silence); clearTimeout(liveTimer); clearTimeout(recTimer);
+      retrying = true; done = true; clearTimeout(silence); clearTimeout(liveTimer); clearTimeout(recTimer); clearTimeout(deadTimer);
       mics[side].className = 'btn mic wait'; inputs[side].placeholder = '麥克風準備中…';
       oldRec = r; try{ r.abort(); }catch(err){}
       setTimeout(relaunch, 800);          // onend 沒來也照樣重試
@@ -702,7 +707,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       var mine = addBubble(side, 'me', res.t, sub.join('\n') || null, to);    // 自己這邊也看到，方便跟著唸
       HISTORY.push({from:from, text:text}); if(HISTORY.length>8) HISTORY.shift();
       mine.style.background = '#fbfaf6';
-      speak(res.t, to);
+      if(AUTO) speak(res.t, to);
     }).catch(function(err){
       var msg = err.message || '網路錯誤';
       if(msg==='offline') msg = '沒有網路，片語本裡也找不到這句。請按 📖 挑選片語';
@@ -810,6 +815,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       fsIdx = v; try{ localStorage.setItem('fs-idx', v); }catch(e){} applyFs(); });
     opts('opt-pol', [['polite','敬語（有禮貌）'],['casual','普通（朋友口氣）']], POL, function(v){
       POL = v; try{ localStorage.setItem('pol', v); }catch(e){} });
+    opts('opt-auto', [[true,'開'],[false,'關（測試麥克風用）']], AUTO, function(v){
+      AUTO = v; try{ localStorage.setItem('auto', v?'1':'0'); }catch(e){} });
     opts('opt-sil', [[1.2,'1.2 秒'],[1.8,'1.8 秒'],[2.5,'2.5 秒']], SIL, function(v){
       SIL = v; try{ localStorage.setItem('sil', v); }catch(e){} });
   }
