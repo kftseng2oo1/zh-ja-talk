@@ -98,6 +98,28 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
 .ph .f{font-size:calc(17px*var(--fs));margin-top:2px}
 .ph .r{font-size:calc(13px*var(--fs));color:var(--ink-soft)}
 .book-note{font-size:13px;color:var(--ink-soft);padding:6px 12px 0;text-align:center}
+.msg .sub{white-space:pre-line}
+.msg .big{cursor:pointer}
+.sheet{position:fixed;left:0;right:0;bottom:0;background:var(--paper);z-index:10;border-radius:18px 18px 0 0;
+  box-shadow:0 -4px 20px rgba(0,0,0,.2);padding:14px 16px calc(16px + env(safe-area-inset-bottom));display:none}
+.sheet.open{display:block}
+.sheet h4{font-size:14px;color:var(--ink-soft);margin:12px 0 6px;font-weight:600}
+.sheet h4:first-child{margin-top:0}
+.opts{display:flex;gap:6px;flex-wrap:wrap}
+.opts button{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:999px;padding:8px 14px;font-size:15px}
+.opts button.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.sheet .danger{border-color:var(--vermilion);color:var(--vermilion)}
+.sheet .close{display:block;width:100%;margin-top:14px;border:0;background:var(--ink);color:var(--paper);border-radius:12px;padding:12px;font-size:16px;font-weight:600}
+.mask{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:9;display:none}
+.mask.open{display:block}
+.bigview{position:fixed;inset:0;background:#fff;z-index:11;display:none;flex-direction:column;align-items:center;justify-content:center;
+  padding:calc(20px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom));text-align:center}
+.bigview.open{display:flex}
+.bigview.rot{transform:rotate(180deg)}
+.bigview .st{font-size:calc(44px*var(--fs));font-weight:700;line-height:1.35;color:var(--ink);word-break:break-word;max-height:65vh;overflow-y:auto}
+.bigview .sr{font-size:calc(20px*var(--fs));color:var(--ink-soft);margin-top:12px}
+.bigview .acts{display:flex;gap:10px;margin-top:28px;flex-wrap:wrap;justify-content:center}
+.bigview .acts button{border:1.5px solid var(--ink);background:#fff;color:var(--ink);border-radius:999px;padding:10px 18px;font-size:16px;font-weight:600}
 .toast{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--ink);color:var(--paper);
   padding:10px 16px;border-radius:12px;font-size:14px;max-width:80%;text-align:center;z-index:9;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.show{opacity:1}
@@ -130,7 +152,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       <button type="button" data-lang="en">English</button>
     </div>
     <button type="button" class="flip" id="flip">翻轉 ⟲</button>
-    <button type="button" class="fsbtn" id="fsbtn" aria-label="字體大小">A<small>A</small></button>
+    <button type="button" class="fsbtn" id="setbtn" aria-label="設定">⚙︎</button>
   </div>
 
   <!-- 對方那一面（日文或韓文，預設旋轉 180°） -->
@@ -158,6 +180,24 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   <div class="cats" id="cats"></div>
   <div class="book-note">離線片語本：不需網路。點一下就顯示給對面並朗讀。</div>
   <div class="book-list" id="book-list"></div>
+</div>
+<div class="mask" id="mask"></div>
+<div class="sheet" id="sheet">
+  <h4>字體大小</h4><div class="opts" id="opt-fs"></div>
+  <h4>對方語言的禮貌程度（日／韓）</h4><div class="opts" id="opt-pol"></div>
+  <h4>說完後停頓多久自動送出</h4><div class="opts" id="opt-sil"></div>
+  <h4>對話</h4><div class="opts"><button type="button" class="danger" id="clear">清除對話</button></div>
+  <button type="button" class="close" id="sheet-close">完成</button>
+</div>
+<div class="bigview" id="show">
+  <div class="st" id="show-t"></div>
+  <div class="sr" id="show-r"></div>
+  <div class="acts">
+    <button type="button" id="show-say">🔊 朗讀</button>
+    <button type="button" id="show-slow">🐢 慢速</button>
+    <button type="button" id="show-copy">複製</button>
+    <button type="button" id="show-close">關閉</button>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -281,6 +321,10 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   try{ var saved = localStorage.getItem('them-lang'); if(saved && LANG[saved]) them = saved; }catch(e){}
 
   var $ = function(id){ return document.getElementById(id); };
+  /* ── 設定（存手機） ── */
+  var POL = 'polite', SIL = 1.2;
+  try{ if(localStorage.getItem('pol')==='casual') POL = 'casual'; var sv = parseFloat(localStorage.getItem('sil')); if(sv>=0.8 && sv<=4) SIL = sv; }catch(e){}
+  var HISTORY = [];   // 最近幾句，給翻譯當上下文
   var SIDE = { zh:'zh', them:'them' };
   var logs = { zh:$('log-zh'), them:$('log-them') };
   var inputs = { zh:$('in-zh'), them:$('in-them') };
@@ -359,14 +403,14 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     }
     return exact || loose;
   }
-  function speak(text, lang){
+  function speak(text, lang, rate){
     if(!HAS_TTS){ toast('此裝置不支援朗讀'); return; }
     unlockTTS();
     speechSynthesis.cancel();
     // iOS 在 cancel() 後立刻 speak() 常常沒聲音，稍等一下再講
     setTimeout(function(){
       var u = new SpeechSynthesisUtterance(text);
-      u.lang = LANG[lang].code; u.rate = 0.95;
+      u.lang = LANG[lang].code; u.rate = rate || 0.95;
       var v = pickVoice(lang); if(v) u.voice = v;
       try{ speechSynthesis.resume(); }catch(e){}
       speechSynthesis.speak(u);
@@ -422,7 +466,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       if(e.results[e.results.length-1].isFinal){ commit(); return; }
       // iOS 常常一直不給 isFinal、也不結束：停頓 1.2 秒就當作說完
       clearTimeout(silence);
-      silence = setTimeout(commit, 1200);
+      silence = setTimeout(commit, SIL*1000);
     };
     r.onerror = function(e){
       if(e.error!=='no-speech' && e.error!=='aborted') toast('語音輸入失敗：'+e.error);
@@ -460,7 +504,16 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     if(speakLang){
       var btn = document.createElement('button'); btn.className='say'; btn.textContent='🔊'; btn.type='button';
       btn.setAttribute('aria-label','朗讀');
-      btn.addEventListener('click', function(){ speak(big, speakLang); });
+      var lastTap = 0;
+      // 再按一次 🔊（5 秒內）→ 慢速朗讀
+      btn.addEventListener('click', function(e){
+        e.stopPropagation();
+        var now = Date.now(), slow = now-lastTap < 5000; lastTap = slow ? 0 : now;
+        speak(big, speakLang, slow ? 0.6 : 0.95);
+        if(slow) toast('🐢 慢速朗讀');
+      });
+      // 點文字 → 全螢幕大字給對方看
+      b.addEventListener('click', function(){ showBig(big, sub, speakLang, side); });
       d.appendChild(btn);
     }
     logs[side].appendChild(d);
@@ -469,11 +522,13 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   }
 
   /* ── 翻譯快取（成功過的句子存手機，離線可重用） ── */
-  var CACHE_KEY = 'tx-cache-v1', cache = {};
+  var CACHE_KEY = 'tx-cache-v2', cache = {};
+  try{ localStorage.removeItem('tx-cache-v1'); }catch(e){}
   try{ cache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}') || {}; }catch(e){ cache = {}; }
-  function cacheGet(from,to,text){ return cache[from+'>'+to+'|'+text] || null; }
+  function ck(from,to,text){ return from+'>'+to+(to==='ja'||to==='ko' ? ':'+POL : '')+'|'+text; }
+  function cacheGet(from,to,text){ return cache[ck(from,to,text)] || null; }
   function cacheSet(from,to,text,res){
-    cache[from+'>'+to+'|'+text] = {t:res.t, r:res.r||''};
+    cache[ck(from,to,text)] = {t:res.t, r:res.r||'', b:res.b||''};
     var keys = Object.keys(cache);
     if(keys.length>400){ keys.slice(0, keys.length-400).forEach(function(k){ delete cache[k]; }); }
     try{ localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); }catch(e){}
@@ -504,11 +559,17 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       return p ? Promise.resolve(p) : Promise.reject(new Error('offline'));
     }
     var readingRule = to==='zh' ? 'r 留空字串' : LANG[to].reading;
+    var tone = (to==='ja'||to==='ko')
+      ? (POL==='casual' ? '用輕鬆的普通口語（朋友之間的說法，日語用常體、韓語用반말）' : '用有禮貌的敬語（日語用です／ます體，韓語用 해요／합니다體）')
+      : '口語、自然、有禮貌';
+    var ctx = HISTORY.slice(-4).map(function(h){ return '- '+LANG[h.from].cn+'：'+h.text; }).join('\n');
     var prompt =
       '你是一位專業的口譯員，正在協助兩個人面對面交談。\n'+
-      '請把下面這句「'+LANG[from].name+'」翻譯成「'+LANG[to].name+'」，口語、自然、有禮貌，保留原意，不要加註解。\n'+
-      '只回傳 JSON（不要用 ```），格式：{"t":"翻譯結果","r":"讀音"}\n'+
-      '「r」的規則：'+readingRule+'。\n\n'+
+      (ctx ? '剛才的對話（只用來理解語境、代名詞與省略，不要翻譯）：\n'+ctx+'\n\n' : '')+
+      '請把下面這句「'+LANG[from].name+'」翻譯成「'+LANG[to].name+'」，'+tone+'，保留原意，不要加註解。\n'+
+      '只回傳 JSON（不要用 ```），格式：{"t":"翻譯結果","r":"讀音","b":"回譯"}\n'+
+      '「r」的規則：'+readingRule+'。\n'+
+      '「b」是把你的翻譯「t」再直譯回「'+LANG[from].name+'」，讓說話的人確認意思沒跑掉。\n\n'+
       '原文：'+text;
     function attempt(n){
       return fetch(ENDPOINT, {
@@ -564,7 +625,11 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     translate(text, from, to).then(function(res){
       pending.parentNode.removeChild(pending);
       addBubble(toSide, 'them', res.t, null, to);                    // 對面看到的翻譯
-      var mine = addBubble(side, 'me', res.t, res.r || null, to);    // 自己這邊也看到，方便跟著唸
+      var sub = [];
+      if(res.r) sub.push(res.r);
+      if(res.b && res.b!==text) sub.push('↩ '+res.b);                // 回譯：確認意思沒跑掉
+      var mine = addBubble(side, 'me', res.t, sub.join('\n') || null, to);    // 自己這邊也看到，方便跟著唸
+      HISTORY.push({from:from, text:text}); if(HISTORY.length>8) HISTORY.shift();
       mine.style.background = '#fbfaf6';
       speak(res.t, to);
     }).catch(function(err){
@@ -650,19 +715,70 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   $('book-close').addEventListener('click', closeBook);
   $('book-q').addEventListener('input', renderBook);
 
-  /* ── 字體大小（A 鈕循環：標準→大→特大→超大） ── */
+  /* ── 字體大小 ── */
   var FS = [1, 1.25, 1.5, 1.8], FS_NAME = ['標準','大','特大','超大'], fsIdx = 0;
   try{ fsIdx = parseInt(localStorage.getItem('fs-idx'),10) || 0; if(fsIdx<0||fsIdx>=FS.length) fsIdx = 0; }catch(e){}
   function applyFs(){
     document.documentElement.style.setProperty('--fs', FS[fsIdx]);
     ['zh','them'].forEach(function(side){ autosize(inputs[side]); logs[side].scrollTop = logs[side].scrollHeight; });
   }
-  $('fsbtn').addEventListener('click', function(){
-    fsIdx = (fsIdx+1) % FS.length;
-    try{ localStorage.setItem('fs-idx', fsIdx); }catch(e){}
-    applyFs(); toast('字體：'+FS_NAME[fsIdx]);
-  });
   applyFs();
+
+  /* ── 設定面板 ── */
+  function opts(boxId, items, cur, onPick){
+    var box = $(boxId); box.innerHTML = '';
+    items.forEach(function(it){
+      var b = document.createElement('button'); b.type='button'; b.textContent = it[1];
+      if(it[0]===cur) b.className = 'on';
+      b.addEventListener('click', function(){ onPick(it[0]); renderSheet(); });
+      box.appendChild(b);
+    });
+  }
+  function renderSheet(){
+    opts('opt-fs', FS.map(function(v,i){ return [i, FS_NAME[i]]; }), fsIdx, function(v){
+      fsIdx = v; try{ localStorage.setItem('fs-idx', v); }catch(e){} applyFs(); });
+    opts('opt-pol', [['polite','敬語（有禮貌）'],['casual','普通（朋友口氣）']], POL, function(v){
+      POL = v; try{ localStorage.setItem('pol', v); }catch(e){} });
+    opts('opt-sil', [[1.2,'1.2 秒'],[1.8,'1.8 秒'],[2.5,'2.5 秒']], SIL, function(v){
+      SIL = v; try{ localStorage.setItem('sil', v); }catch(e){} });
+  }
+  function openSheet(){ stopRec(); renderSheet(); $('sheet').className='sheet open'; $('mask').className='mask open'; }
+  function closeSheet(){ $('sheet').className='sheet'; $('mask').className='mask'; }
+  $('setbtn').addEventListener('click', openSheet);
+  $('sheet-close').addEventListener('click', closeSheet);
+  $('mask').addEventListener('click', closeSheet);
+  var EMPTY_ZH = logs.zh.innerHTML;
+  $('clear').addEventListener('click', function(){
+    logs.zh.innerHTML = EMPTY_ZH;
+    logs.them.innerHTML = '<div class="empty" id="empty-them"></div>';
+    HISTORY = []; applyLang(); closeSheet(); toast('對話已清除');
+  });
+
+  /* ── 全螢幕大字（點翻譯文字） ── */
+  var showTxt = '', showLang = 'zh';
+  function showBig(text, sub, lang, side){
+    if(!lang) return;
+    showTxt = text; showLang = lang;
+    $('show-t').textContent = text;
+    $('show-r').textContent = (sub||'').split('\n')[0].indexOf('↩')===0 ? '' : (sub||'').split('\n')[0];
+    // 在對方那一側（且是倒過來的）就跟著倒過來
+    var rot = side==='them' && $('side-them').className.indexOf('upright')<0;
+    $('show').className = 'bigview open' + (rot ? ' rot' : '');
+  }
+  $('show-close').addEventListener('click', function(){ $('show').className='bigview'; });
+  $('show-say').addEventListener('click', function(){ speak(showTxt, showLang, 0.95); });
+  $('show-slow').addEventListener('click', function(){ speak(showTxt, showLang, 0.6); });
+  $('show-copy').addEventListener('click', function(){
+    var done = function(){ toast('已複製'); };
+    if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(showTxt).then(done, function(){ fallbackCopy(); }); }
+    else fallbackCopy();
+    function fallbackCopy(){
+      var ta = document.createElement('textarea'); ta.value = showTxt; ta.setAttribute('readonly',''); ta.style.position='fixed'; ta.style.opacity='0';
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, 99999);
+      try{ document.execCommand('copy'); done(); }catch(e){ toast('無法複製'); }
+      document.body.removeChild(ta);
+    }
+  });
 
   /* ── 開站時測 Worker 連線 ── */
   function ping(){
