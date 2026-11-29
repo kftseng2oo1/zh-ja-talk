@@ -475,8 +475,9 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     }
     r.onstart = function(){
       started = true; clearTimeout(recTimer);
-      // Safari 的 onstart 比實際收音早；有 onaudiostart 就等它，沒有就保守多等 0.7 秒
-      liveTimer = setTimeout(goLive, 700);
+      // Safari 的 onstart 比實際收音（動態島橘點）早很多，不能當準；
+      // 以 onaudiostart／onsoundstart 為準，萬一都沒觸發才在 2.5 秒後保底亮紅
+      liveTimer = setTimeout(goLive, 2500);
     };
     r.onaudiostart = goLive;
     r.onsoundstart = goLive;
