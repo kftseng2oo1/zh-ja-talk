@@ -193,6 +193,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   <h4>對方語言的禮貌程度（日／韓）</h4><div class="opts" id="opt-pol"></div>
   <h4>翻譯後自動朗讀</h4><div class="opts" id="opt-auto"></div>
   <h4>說完後停頓多久自動送出</h4><div class="opts" id="opt-sil"></div>
+  <h4>語音翻譯方式</h4><div class="opts" id="opt-fast"></div>
   <h4>對話</h4><div class="opts"><button type="button" class="danger" id="clear">清除對話</button><button type="button" id="showlog">語音除錯紀錄</button></div>
   <pre id="srlog" style="display:none;max-height:30vh;overflow:auto;font-size:12px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px;margin-top:8px;white-space:pre-wrap;user-select:text;-webkit-user-select:text"></pre>
   <button type="button" class="close" id="sheet-close">完成</button>
@@ -330,7 +331,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
 
   var $ = function(id){ return document.getElementById(id); };
   /* ── 設定（存手機） ── */
-  var POL = 'polite', SIL = 1.2, AUTO = true;
+  var POL = 'polite', SIL = 1.2, AUTO = true, FAST = true;   // FAST：語音辨識和翻譯一次完成（arcar v35）
+  try{ if(localStorage.getItem('fast')==='0') FAST = false; }catch(e){}
   try{ if(localStorage.getItem('auto')==='0') AUTO = false; }catch(e){}
   try{ if(localStorage.getItem('pol')==='casual') POL = 'casual'; var sv = parseFloat(localStorage.getItem('sil')); if(sv>=0.8 && sv<=4) SIL = sv; }catch(e){}
   var HISTORY = [];   // 最近幾句，給翻譯當上下文
@@ -578,6 +580,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       fr.onerror = rej; fr.readAsDataURL(blob);
     });
   }
+  function tidy(t){ return t.replace(/([\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])[ \u3000]+(?=[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])/g, '$1').trim(); }
   function onRecorded(me, blob){
     if(me.done) return; me.done = true;
     var side = me.side;
@@ -587,14 +590,17 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       finishRec(me); return;
     }
     freeMic(me);
-    var from = langOf(side), code = LANG[from].code;
+    var from = langOf(side), code = LANG[from].code, to = langOf(otherSide(side)), pol = POL;
+    var req = { mime:blob.type, lang:code };
+    if(FAST){ req.to = LANG[to].code; req.tone = pol; req.ctx = HISTORY.slice(-4).map(function(h){ return { lang:LANG[h.from].code, text:h.text }; }); }
     slog('辨識中 '+Math.round(blob.size/1024)+'KB '+blob.type);
     var t0 = Date.now(), ctl = window.AbortController ? new AbortController() : null;
     // 最多等 35 秒，避免一直轉圈圈
     var tmo = setTimeout(function(){ if(ctl) ctl.abort(); }, 35000);
     blobToB64(blob).then(function(b64){
+      req.audio = b64;
       return fetch(WORKER_URL+'/stt', { method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ audio:b64, mime:blob.type, lang:code }), signal: ctl ? ctl.signal : undefined });
+        body: JSON.stringify(req), signal: ctl ? ctl.signal : undefined });
     }).then(function(r){
       return r.json().catch(function(){ return {}; }).then(function(d){
         clearTimeout(tmo);
@@ -602,20 +608,23 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
         if(d.tried && d.tried.length>1) slog('  試過：'+d.tried.join('；'));
         if(r.status===404) throw new Error('arcar 還沒有 /stt（請部署 v34）');
         if(!r.ok || d.error) throw new Error(d.error || ('HTTP '+r.status));
-        return d.text || '';
+        return d;
       });
     }, function(e){
       clearTimeout(tmo);
       if(e && e.name==='AbortError') throw new Error('等候超過 35 秒，請再試一次');
       throw e;
-    }).then(function(text){
-      slog('結果「'+text.slice(0,12)+'」');
+    }).then(function(d){
+      var text = d.text || '';
+      slog((d.t ? '結果＋翻譯「' : '結果「')+text.slice(0,12)+'」');
       finishRec(me);
       if(!text){ toast(side==='zh' ? '聽不清楚，請再說一次' : ({ja:'聞き取れませんでした',ko:'잘 안 들렸어요',en:"Didn't catch that"})[them]); return; }
       // 中日文字之間被插入的空白拿掉（韓文、英文的空白保留）
-      text = text.replace(/([\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])[ \u3000]+(?=[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])/g, '$1').trim();
+      text = tidy(text);
       if(from!==langOf(side)){ toast('已切換語言，剛才那句請再說一次'); return; }
-      send(side, text, true);
+      // arcar 已一起翻好就直接用；等待中換過對方語言或禮貌程度就重翻
+      var same = to===langOf(otherSide(side)) && pol===POL;
+      send(side, text, true, d.t && same ? tidy(d.t) : '');
     }).catch(function(e){
       slog('辨識失敗 '+e.message);
       finishRec(me);
@@ -663,6 +672,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   function cacheGet(from,to,text){ return cache[ck(from,to,text)] || null; }
   function cacheSet(from,to,text,res){
     cache[ck(from,to,text)] = {t:res.t, r:res.r||'', b:res.b||''};
+    if(res.g) cache[ck(from,to,text)].g = 1;                       // g：快速模式翻的
     var keys = Object.keys(cache);
     if(keys.length>400){ keys.slice(0, keys.length-400).forEach(function(k){ delete cache[k]; }); }
     try{ localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); }catch(e){}
@@ -687,7 +697,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   /* ── 翻譯 ── */
   function translate(text, from, to){
     var hit = cacheGet(from,to,text);
-    if(hit) return Promise.resolve(hit);
+    // 切到「仔細」就不沿用快速模式翻過的結果
+    if(hit && !(hit.g && !FAST && navigator.onLine!==false)) return Promise.resolve(hit);
     if(navigator.onLine===false){
       var p = lookupPhrase(text, from, to);
       return p ? Promise.resolve(p) : Promise.reject(new Error('offline'));
@@ -728,7 +739,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       '「b」是把這句直譯成「'+LANG[from].name+'」，讓說話的人確認意思沒跑掉。\n\n句子：'+res.t;
     return ask(prompt, function(txt){
       var m = txt.match(/\{[\s\S]*\}/), o = JSON.parse(m ? m[0] : txt);
-      var full = { t:res.t, r:String(o.r||''), b:String(o.b||'') };
+      var full = { t:res.t, r:String(o.r||''), b:String(o.b||''), g:res.g };
       cacheSet(from,to,text,full);
       return full;
     });
@@ -785,13 +796,14 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   }
   function atEnd(l){ return l.scrollHeight - l.scrollTop - l.clientHeight < 60; }
   // 不鎖住：上一句還在翻，下一句照樣可以送
-  function send(side, text, fromVoice){
+  function send(side, text, fromVoice, done){
     text = (text || inputs[side].value).trim();
     if(!text) return;
     var from = langOf(side), toSide = otherSide(side), to = langOf(toSide);
     if(!fromVoice || !inputs[side].value){ inputs[side].value = ''; autosize(inputs[side]); }
     var sent = addBubble(side, 'me', text, null, null);
     var pending = addBubble(toSide, 'pending them', to==='zh' ? '翻譯中…' : LANG[to].pending, null, null);
+    if(done) cacheSet(from, to, text, {t:done, g:1});
     translate(text, from, to).then(function(res){
       if(!pending.parentNode) return;                              // 等待中清除了對話
       swap(addBubble(toSide, 'them', res.t, null, to), pending);     // 對面看到的翻譯
@@ -915,6 +927,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       POL = v; try{ localStorage.setItem('pol', v); }catch(e){} });
     opts('opt-auto', [[true,'開'],[false,'關（測試麥克風用）']], AUTO, function(v){
       AUTO = v; try{ localStorage.setItem('auto', v?'1':'0'); }catch(e){} });
+    opts('opt-fast', [[true,'快（一次完成）'],[false,'仔細（Claude 另外翻）']], FAST, function(v){
+      FAST = v; try{ localStorage.setItem('fast', v?'1':'0'); }catch(e){} });
     opts('opt-sil', [[1.2,'1.2 秒'],[1.8,'1.8 秒'],[2.5,'2.5 秒']], SIL, function(v){
       SIL = v; try{ localStorage.setItem('sil', v); }catch(e){} });
   }

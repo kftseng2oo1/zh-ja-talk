@@ -34,3 +34,4 @@ iPhone 主畫面 App 裡的內建語音辨識會「假啟動」（回報開始�
 1. App 用 MediaRecorder 錄音，音量偵測說完停頓後自動送出（6 秒沒聲音取消、最長 30 秒），再按一次麥克風可提前送出
 2. 錄音送到 arcar Worker 的 `/stt`（v31 新增，Gemini 2.5 Flash 轉文字，使用既有 `GEMINI_API_KEY`）
 3. 轉出的文字照原流程交給 Claude 翻譯
+4. arcar v35 起，`/stt` 多帶 `to` 時會連翻譯一起回傳，少等一趟；⚙︎ 可切換「快／仔細」。arcar 還是舊版時自動改用原本的兩段式
