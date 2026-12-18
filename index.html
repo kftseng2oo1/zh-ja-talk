@@ -418,8 +418,9 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     // iOS 在 cancel() 後立刻 speak() 常常沒聲音，稍等一下再講
     setTimeout(function(){
       if(cur) return;   // 這一瞬間有人按了麥克風
+      setAudio('playback');
       var u = new SpeechSynthesisUtterance(text);
-      u.lang = LANG[lang].code; u.rate = rate || 0.95;
+      u.lang = LANG[lang].code; u.rate = rate || 0.95; u.volume = 1;
       var v = pickVoice(lang); if(v) u.voice = v;
       u.onstart = function(){ slog('朗讀開始'); };
       u.onend = function(){ slog('朗讀結束'); };
@@ -458,6 +459,11 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     for(var i=0;i<c.length;i++){ try{ if(MediaRecorder.isTypeSupported(c[i])) return c[i]; }catch(e){} }
     return '';
   }
+  /* iPhone 開過麥克風後會停在「通話模式」，朗讀變很小聲（或改走聽筒）。
+     錄音前切 play-and-record、錄完切回 playback（iOS 16.4+；不支援的瀏覽器略過） */
+  function setAudio(type){
+    try{ if(navigator.audioSession && navigator.audioSession.type!==type){ navigator.audioSession.type = type; slog('音訊模式 '+type); } }catch(e){ slog('音訊模式失敗 '+(e.name||e)); }
+  }
   function releaseMic(){
     if(micStream){ micStream.getTracks().forEach(function(t){ t.stop(); }); micStream = null; slog('釋放麥克風'); }
   }
@@ -491,8 +497,9 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       // 朗讀後 iOS 可能把 AudioContext 打成 interrupted／closed → 重建，否則音量偵測讀到的都是 0
       if(actx && (actx.state==='closed' || actx.state==='interrupted')){ try{ actx.close(); }catch(e){} actx = null; }
       if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
-      if(actx.state!=='running') actx.resume();
+      actx.resume();
     }catch(e){ actx = null; }
+    setAudio('play-and-record');
     var me = { side:side, state:'rec' }; cur = me; recSide = side; lastRec[side] = me;
     setMicUI(side, 'prep'); inputs[side].value = '';   // 麥克風真的開了才顯示「請說話」，否則第一個字會被吃掉
     slog('錄音 '+side);
@@ -561,6 +568,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     if(cur===me){
       cur = null; recSide = null; releaseMic();
       if(nextSide){ var n = nextSide; nextSide = null; setTimeout(function(){ startRec(n); }, 0); }
+      else { try{ if(actx) actx.suspend(); }catch(e){} setAudio('playback'); }   // 沒人接著錄 → 回到喇叭正常音量
     }
   }
   function blobToB64(blob){
