@@ -46,7 +46,9 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
 @media (max-width:360px){.seg button{padding:6px 7px;font-size:12px}.divider .flip{padding:6px 7px;font-size:12px}}
 
 .log{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 14px;
-  display:flex;flex-direction:column;justify-content:flex-end;gap:10px}
+  display:flex;flex-direction:column;gap:10px}
+.log>:first-child{margin-top:auto}   /* 不用 flex-end：那樣舊訊息會捲不回去 */
+.msg .orig{font-size:calc(15px*var(--fs));color:var(--ink-soft);margin-bottom:2px}
 .empty{color:var(--ink-soft);font-size:calc(15px*var(--fs));line-height:1.6;text-align:center;margin:auto;padding:0 20px}
 .empty b{display:block;font-size:calc(22px*var(--fs));color:var(--ink);margin-bottom:6px}
 
@@ -336,7 +338,6 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   var logs = { zh:$('log-zh'), them:$('log-them') };
   var inputs = { zh:$('in-zh'), them:$('in-them') };
   var mics = { zh:$('mic-zh'), them:$('mic-them') };
-  var busy = false;
   function langOf(side){ return side==='zh' ? 'zh' : them; }
   function otherSide(side){ return side==='zh' ? 'them' : 'zh'; }
 
@@ -416,6 +417,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     speechSynthesis.cancel();
     // iOS 在 cancel() 後立刻 speak() 常常沒聲音，稍等一下再講
     setTimeout(function(){
+      if(cur) return;   // 這一瞬間有人按了麥克風
       var u = new SpeechSynthesisUtterance(text);
       u.lang = LANG[lang].code; u.rate = rate || 0.95;
       var v = pickVoice(lang); if(v) u.voice = v;
@@ -449,6 +451,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     try{ localStorage.setItem('srlog', JSON.stringify(SRLOG)); }catch(e){}
   }
   var micStream = null, releaseTimer = null, actx = null;
+  var lastRec = {}, nextSide = null;
   var cur = null, recSide = null;      // 目前錄音中的 session
   function pickMime(){
     var c = ['audio/mp4','audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'];
@@ -469,13 +472,18 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
   function setMicUI(side, state){
     var m = mics[side];
     m.style.transform = '';
-    if(state==='rec'){ m.className = 'btn mic on'; inputs[side].placeholder = side==='zh' ? '請說話…（說完停一下）' : ({ja:'どうぞ、お話しください…',ko:'말씀하세요…',en:'Speak now…'})[them]; }
+    if(state==='prep'){ m.className = 'btn mic wait'; inputs[side].placeholder = side==='zh' ? '準備中，請稍等…' : ({ja:'準備中…',ko:'준비 중…',en:'One moment…'})[them]; }
+    else if(state==='rec'){ m.className = 'btn mic on'; inputs[side].placeholder = side==='zh' ? '請說話…（說完停一下）' : ({ja:'どうぞ、お話しください…',ko:'말씀하세요…',en:'Speak now…'})[them]; }
     else if(state==='wait'){ m.className = 'btn mic wait'; inputs[side].placeholder = side==='zh' ? '辨識中…' : ({ja:'認識中…',ko:'인식 중…',en:'Recognizing…'})[them]; }
     else { m.className = 'btn mic'; inputs[side].placeholder = placeholderOf(side); }
   }
   function startRec(side){
     if(!CAN_REC){ toast('此瀏覽器不支援錄音，請打字'); return; }
-    if(cur){ if(cur.side===side && cur.state==='rec') cur.stop('手動'); return; }   // 錄音中再按 → 停止並送出
+    if(cur){
+      if(cur.side!==side){ nextSide = side; if(actx){ try{ actx.resume(); }catch(e){} } }   // 換人說：先送出這邊，再接著錄另一邊
+      if(cur.state==='rec') cur.stop('手動');                // 錄音中再按 → 停止並送出
+      return;
+    }
     if(!navigator.onLine){ toast('語音輸入需要網路，請打字或用片語本'); return; }
     if(HAS_TTS){ try{ speechSynthesis.cancel(); }catch(e){} }
     // AudioContext 要在點擊當下建立／喚醒（iOS 規定）
@@ -485,11 +493,11 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
       if(actx.state!=='running') actx.resume();
     }catch(e){ actx = null; }
-    var me = { side:side, state:'rec' }; cur = me; recSide = side;
-    setMicUI(side, 'rec'); inputs[side].value = '';
+    var me = { side:side, state:'rec' }; cur = me; recSide = side; lastRec[side] = me;
+    setMicUI(side, 'prep'); inputs[side].value = '';   // 麥克風真的開了才顯示「請說話」，否則第一個字會被吃掉
     slog('錄音 '+side);
     getMic().then(function(stream){
-      if(cur!==me) return;
+      if(cur!==me || me.state!=='rec'){ if(!cur || cur===me) releaseMic(); else stream.getTracks().forEach(function(t){ t.stop(); }); return; }
       var mime = pickMime(), chunks = [], mr;
       try{ mr = mime ? new MediaRecorder(stream, {mimeType:mime}) : new MediaRecorder(stream); }
       catch(e){ mr = new MediaRecorder(stream); }
@@ -499,27 +507,31 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       var tr = stream.getAudioTracks()[0];
       slog('麥克風 '+(tr ? tr.readyState+(tr.muted?' muted':'') : '無音軌')+' / 音訊 '+(actx ? actx.state : '無'));
       mr.start(250);
-      // 音量偵測：說完停頓 SIL 秒自動送出；6 秒都沒聲音就取消；最長 20 秒
+      setMicUI(side, 'rec');
+      // 音量偵測：說完停頓 SIL 秒自動送出；6 秒都沒聲音就取消；最長 30 秒
+      // 背景音量取「最近 3 秒的最小值」：一按就開口、或在吵雜的店裡都不會誤判
       var an = null, buf = null, src = null;
       try{ if(actx){ src = actx.createMediaStreamSource(stream); an = actx.createAnalyser(); an.fftSize = 1024; src.connect(an); buf = new Float32Array(an.fftSize); } }catch(e){ an = null; }
-      var t0 = Date.now(), floor = 0, nFloor = 0, voiced = false, lastVoice = 0;
+      var t0 = Date.now(), win = [], peak = 0, voiced = false, lastVoice = 0;
       me.timer = setInterval(function(){
         var now = Date.now(), el = now - t0;
         if(an){
           an.getFloatTimeDomainData(buf);
           var sum = 0; for(var i=0;i<buf.length;i++) sum += buf[i]*buf[i];
           var rms = Math.sqrt(sum/buf.length);
-          if(el < 400){ floor = (floor*nFloor + rms)/(nFloor+1); nFloor++; }
-          var th = Math.max(0.015, floor*3);
+          if(rms > 0){ win.push(rms); if(win.length>30) win.shift(); }
+          if(rms > peak) peak = rms;
+          var floor = win.length ? Math.min.apply(null, win) : 0;
+          var th = Math.max(0.012, Math.min(floor*2.5, 0.05), voiced ? peak*0.2 : 0);
           if(rms > th){ if(!voiced) slog('聽到聲音'); voiced = true; lastVoice = now; }
           mics[side].style.transform = 'scale('+(1 + Math.min(rms/th, 3)*0.08)+')';
           if(voiced && now - lastVoice > SIL*1000){ me.stop('停頓'); return; }
           if(!voiced && el > 6000){ me.stop('沒聲音'); return; }
         }
-        if(el > 20000) me.stop('20秒上限');
+        if(el > 30000) me.stop('30秒上限');
       }, 100);
       me.cleanup = function(){ clearInterval(me.timer); try{ if(src) src.disconnect(); }catch(e){} };
-      me.voiced = function(){ return voiced || !an; };
+      me.voiced = function(){ return voiced || !an || me.manual; };   // 手動送出的一律送，不因音量小丟掉
     }).catch(function(e){
       slog('麥克風失敗 '+(e.name||e));
       if(cur===me){ cur = null; recSide = null; setMicUI(side, ''); }
@@ -527,7 +539,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     });
     me.stop = function(why){
       if(me.state!=='rec') return;
-      me.state = 'wait'; slog('停止（'+why+'）');
+      me.state = 'wait'; me.manual = why==='手動'; slog('停止（'+why+'）');
       if(me.cleanup) me.cleanup();
       if(why==='沒聲音' || why==='取消'){ me.cancel = true; }
       setMicUI(side, me.cancel ? '' : 'wait');
@@ -541,9 +553,15 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     };
   }
   function finishRec(me){
-    if(cur===me){ cur = null; recSide = null; }
-    setMicUI(me.side, '');
-    releaseMic();   // 錄完立刻關麥克風（下次重新取得）
+    freeMic(me);
+    if(!(cur && cur.side===me.side) && lastRec[me.side]===me) setMicUI(me.side, '');
+  }
+  // 錄完立刻關麥克風並讓出位置：辨識還在跑，對方就可以先開口
+  function freeMic(me){
+    if(cur===me){
+      cur = null; recSide = null; releaseMic();
+      if(nextSide){ var n = nextSide; nextSide = null; setTimeout(function(){ startRec(n); }, 0); }
+    }
   }
   function blobToB64(blob){
     return new Promise(function(res, rej){
@@ -560,7 +578,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       if(me.cancel) toast(side==='zh' ? '沒聽到聲音，請再按一次' : ({ja:'聞き取れませんでした。もう一度押してください',ko:'잘 안 들렸어요. 다시 눌러 주세요',en:"Didn't catch that. Tap again"})[them]);
       finishRec(me); return;
     }
-    var code = LANG[langOf(side)].code;
+    freeMic(me);
+    var from = langOf(side), code = LANG[from].code;
     slog('辨識中 '+Math.round(blob.size/1024)+'KB '+blob.type);
     var t0 = Date.now(), ctl = window.AbortController ? new AbortController() : null;
     // 最多等 35 秒，避免一直轉圈圈
@@ -587,8 +606,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       if(!text){ toast(side==='zh' ? '聽不清楚，請再說一次' : ({ja:'聞き取れませんでした',ko:'잘 안 들렸어요',en:"Didn't catch that"})[them]); return; }
       // 中日文字之間被插入的空白拿掉（韓文、英文的空白保留）
       text = text.replace(/([\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])[ \u3000]+(?=[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])/g, '$1').trim();
-      inputs[side].value = text; autosize(inputs[side]);
-      send(side, text);
+      if(from!==langOf(side)){ toast('已切換語言，剛才那句請再說一次'); return; }
+      send(side, text, true);
     }).catch(function(e){
       slog('辨識失敗 '+e.message);
       finishRec(me);
@@ -620,7 +639,7 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
         if(slow) toast('🐢 慢速朗讀');
       });
       // 點文字 → 全螢幕大字給對方看
-      b.addEventListener('click', function(){ showBig(big, sub, speakLang, side); });
+      b.addEventListener('click', function(){ var sb = d.querySelector('.sub'); showBig(big, sb ? sb.textContent : '', speakLang, side); });
       d.appendChild(btn);
     }
     logs[side].appendChild(d);
@@ -670,14 +689,43 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       ? (POL==='casual' ? '用輕鬆的普通口語（朋友之間的說法，日語用常體、韓語用반말）' : '用有禮貌的敬語（日語用です／ます體，韓語用 해요／합니다體）')
       : '口語、自然、有禮貌';
     var ctx = HISTORY.slice(-4).map(function(h){ return '- '+LANG[h.from].cn+'：'+h.text; }).join('\n');
+    // 只要翻譯本身：越短回得越快。讀音、回譯由 extras() 之後補上
     var prompt =
       '你是一位專業的口譯員，正在協助兩個人面對面交談。\n'+
       (ctx ? '剛才的對話（只用來理解語境、代名詞與省略，不要翻譯）：\n'+ctx+'\n\n' : '')+
-      '請把下面這句「'+LANG[from].name+'」翻譯成「'+LANG[to].name+'」，'+tone+'，保留原意，不要加註解。\n'+
-      '只回傳 JSON（不要用 ```），格式：{"t":"翻譯結果","r":"讀音","b":"回譯"}\n'+
-      '「r」的規則：'+readingRule+'。\n'+
-      '「b」是把你的翻譯「t」再直譯回「'+LANG[from].name+'」，讓說話的人確認意思沒跑掉。\n\n'+
+      '請把下面這句「'+LANG[from].name+'」翻譯成「'+LANG[to].name+'」，'+tone+'，保留原意。\n'+
+      '只輸出翻譯結果本身，不要引號、註解、讀音或任何說明。\n\n'+
       '原文：'+text;
+    return ask(prompt, function(txt){
+      var obj = { t: txt.replace(/^(翻譯|譯文)[：:]\s*/,'').trim() };
+      if(!obj.t) throw new Error('empty');
+      cacheSet(from,to,text,obj);
+      return obj;
+    }).catch(function(err){
+      // 網路失敗 → 再試片語本
+      var msg = err.message||'';
+      if(msg==='Failed to fetch' || msg==='Load failed'){
+        var p = lookupPhrase(text, from, to);
+        if(p) return p;
+      }
+      throw err;
+    });
+  }
+  /* 讀音＋回譯：翻譯先顯示、先朗讀，這些晚一點補進自己這側的氣泡；失敗就不顯示 */
+  function extras(text, res, from, to){
+    if(res.b || res.r || navigator.onLine===false) return Promise.resolve(res);
+    var prompt =
+      '下面是一句「'+LANG[to].name+'」。只回傳 JSON（不要用 ```），格式：{"r":"讀音","b":"回譯"}\n'+
+      '「r」的規則：'+(to==='zh' ? 'r 留空字串' : LANG[to].reading)+'。\n'+
+      '「b」是把這句直譯成「'+LANG[from].name+'」，讓說話的人確認意思沒跑掉。\n\n句子：'+res.t;
+    return ask(prompt, function(txt){
+      var m = txt.match(/\{[\s\S]*\}/), o = JSON.parse(m ? m[0] : txt);
+      var full = { t:res.t, r:String(o.r||''), b:String(o.b||'') };
+      cacheSet(from,to,text,full);
+      return full;
+    });
+  }
+  function ask(prompt, parse){
     var noThink = true;
     function attempt(n){
       var body = { model:MODEL, max_tokens:1024, messages:[{role:'user', content:prompt}] };
@@ -697,14 +745,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
         (data.content||[]).forEach(function(c){ if(c.type==='text') txt += c.text; });
         txt = txt.replace(/```json|```/g,'').trim();
         if(!txt) throw new Error('empty');
-        if(data.stop_reason==='max_tokens' && !/\}\s*$/.test(txt)) throw new Error('empty');   // 被截斷，重試
-        var m = txt.match(/\{[\s\S]*\}/), obj = null;
-        try{ obj = JSON.parse(m ? m[0] : txt); }catch(e){ obj = null; }
-        // 模型沒照 JSON 格式回時，直接把文字當翻譯
-        if(!obj || !obj.t) obj = { t: txt.replace(/^\{?\s*"?t"?\s*:\s*"?/,'').replace(/"?\s*,?\s*("r"[\s\S]*)?\}?$/,'').trim(), r:'' };
-        if(!obj.t) throw new Error('empty');
-        cacheSet(from,to,text,obj);
-        return obj;
+        if(data.stop_reason==='max_tokens') throw new Error('empty');   // 被截斷，重試
+        return parse(txt);
       }).catch(function(err){
         var msg = err.message||'';
         var net = (msg==='Failed to fetch' || msg==='Load failed');
@@ -716,35 +758,48 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
         throw err;
       });
     }
-    return attempt(0).catch(function(err){
-      // 網路失敗 → 再試片語本
-      var msg = err.message||'';
-      if(msg==='Failed to fetch' || msg==='Load failed'){
-        var p = lookupPhrase(text, from, to);
-        if(p) return p;
-      }
-      throw err;
-    });
+    return attempt(0);
   }
 
-  function send(side, text){
+  // 自己這側：原文（小）＋翻譯（大）放同一個氣泡，半個螢幕才放得下多幾句
+  function addMine(side, orig, trans, sub, lang){
+    var d = addBubble(side, 'me', trans, sub, lang);
+    var o = document.createElement('div'); o.className = 'orig'; o.textContent = orig;
+    d.insertBefore(o, d.firstChild); d.style.background = '#fbfaf6';
+    return d;
+  }
+  function swap(el, old){ if(old.parentNode) old.parentNode.replaceChild(el, old); else if(el.parentNode) el.parentNode.removeChild(el); }
+  function subOf(res, text){
+    var sub = [];
+    if(res.r) sub.push(res.r);
+    if(res.b && res.b!==text) sub.push('↩ '+res.b);                // 回譯：確認意思沒跑掉
+    return sub.join('\n');
+  }
+  function atEnd(l){ return l.scrollHeight - l.scrollTop - l.clientHeight < 60; }
+  // 不鎖住：上一句還在翻，下一句照樣可以送
+  function send(side, text, fromVoice){
     text = (text || inputs[side].value).trim();
-    if(!text || busy) return;
-    busy = true;
+    if(!text) return;
     var from = langOf(side), toSide = otherSide(side), to = langOf(toSide);
-    inputs[side].value = ''; autosize(inputs[side]);
-    addBubble(side, 'me', text, null, null);
+    if(!fromVoice || !inputs[side].value){ inputs[side].value = ''; autosize(inputs[side]); }
+    var sent = addBubble(side, 'me', text, null, null);
     var pending = addBubble(toSide, 'pending them', to==='zh' ? '翻譯中…' : LANG[to].pending, null, null);
     translate(text, from, to).then(function(res){
-      pending.parentNode.removeChild(pending);
-      addBubble(toSide, 'them', res.t, null, to);                    // 對面看到的翻譯
-      var sub = [];
-      if(res.r) sub.push(res.r);
-      if(res.b && res.b!==text) sub.push('↩ '+res.b);                // 回譯：確認意思沒跑掉
-      var mine = addBubble(side, 'me', res.t, sub.join('\n') || null, to);    // 自己這邊也看到，方便跟著唸
+      if(!pending.parentNode) return;                              // 等待中清除了對話
+      swap(addBubble(toSide, 'them', res.t, null, to), pending);     // 對面看到的翻譯
+      var mine = addMine(side, text, res.t, subOf(res, text) || null, to);
+      swap(mine, sent);
       HISTORY.push({from:from, text:text}); if(HISTORY.length>8) HISTORY.shift();
-      mine.style.background = '#fbfaf6';
-      if(AUTO) speak(res.t, to);
+      logs[side].scrollTop = logs[side].scrollHeight; logs[toSide].scrollTop = logs[toSide].scrollHeight;
+      if(AUTO && !cur) speak(res.t, to);                             // 有人正在錄音就不朗讀，免得錄進去
+      extras(text, res, from, to).then(function(full){
+        var sub = subOf(full, text);
+        if(!sub || !mine.parentNode || mine.querySelector('.sub')) return;
+        var l = logs[side], stick = atEnd(l), s = document.createElement('div');
+        s.className = 'sub'; s.textContent = sub;
+        mine.insertBefore(s, mine.querySelector('.say'));
+        if(stick) l.scrollTop = l.scrollHeight;
+      }).catch(function(e){ slog('讀音／回譯略過 '+(e.message||e)); });
     }).catch(function(err){
       var msg = err.message || '網路錯誤';
       if(msg==='offline') msg = '沒有網路，片語本裡也找不到這句。請按 📖 挑選片語';
@@ -753,8 +808,8 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
       pending.querySelector('.big').textContent = to==='zh' ? '翻譯失敗' : LANG[to].fail;
       var s = document.createElement('div'); s.className='sub'; s.textContent = msg; pending.appendChild(s);
       toast('翻譯失敗：'+msg);
-      inputs[side].value = text;
-    }).then(function(){ busy = false; });
+      if(!inputs[side].value){ inputs[side].value = text; autosize(inputs[side]); }
+    });
   }
 
   /* ── 輸入框 ── */
@@ -812,14 +867,12 @@ html,body{height:100%;background:var(--paper);color:var(--ink);color-scheme:ligh
     closeBook();
     var lang = them, rd = readingOf(p,lang);
     if(bookSide==='zh'){
-      addBubble('zh', 'me', p.zh, null, null);
       addBubble('them', 'them', p[lang], null, lang);
-      var mine = addBubble('zh', 'me', p[lang], rd || null, lang); mine.style.background='#fbfaf6';
+      addMine('zh', p.zh, p[lang], rd || null, lang);
       speak(p[lang], lang);
     } else {
-      addBubble('them', 'me', p[lang], null, null);
       addBubble('zh', 'them', p.zh, null, 'zh');
-      var m2 = addBubble('them', 'me', p.zh, null, 'zh'); m2.style.background='#fbfaf6';
+      addMine('them', p[lang], p.zh, null, 'zh');
       speak(p.zh, 'zh');
     }
   }
